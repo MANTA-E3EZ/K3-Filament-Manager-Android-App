@@ -3,7 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
 
 android { namespace="com.example.cfstag"; compileSdk=34
- defaultConfig { applicationId="com.example.cfstag"; minSdk=21; targetSdk=34; versionCode=13; versionName="14" }
+ defaultConfig { applicationId="com.example.cfstag"; minSdk=21; targetSdk=34; versionCode=20; versionName="21" }
  compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
 }
 

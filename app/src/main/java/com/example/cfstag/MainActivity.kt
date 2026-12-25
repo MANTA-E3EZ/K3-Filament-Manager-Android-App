@@ -387,7 +387,7 @@ private fun CfsScreen(vm: TagVm, startupCrash: String? = null) {
                             OutlinedTextField(
                                 value = materials[s.material].label,
                                 onValueChange = {}, readOnly = true, label = { Text("Marke · Material") },
-                                modifier = Modifier.menuAnchor().fillMaxWidth(),
+                                modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) }
                             )
                             ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

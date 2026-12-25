@@ -11,6 +11,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -67,6 +75,14 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     var snap by remember { mutableStateOf(PrinterSnapshot()) }
     var busy by remember { mutableStateOf(false) }
+    var meshBusy by remember { mutableStateOf(false) }
+    var meshError by remember { mutableStateOf("") }
+    var meshResultHost by remember { mutableStateOf("") }
+    var meshResult by remember { mutableStateOf<com.example.cfstag.BedMeshLogic.Result?>(null) }
+    var meshDiagnostics by remember { mutableStateOf("Noch nicht gelesen") }
+    var meshRequestId by remember { mutableIntStateOf(0) }
+    var showMeshDiagnostics by remember { mutableStateOf(false) }
+    var showMeshFull by remember { mutableStateOf(false) }
     var showLegacy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf("") }
     var moveStep by remember { mutableStateOf("1") }
@@ -79,6 +95,29 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
     val scope = rememberCoroutineScope()
     val rootScroll = rememberScrollState()
     fun portNum(): Int? = port.toIntOrNull()?.takeIf { it in 1..65535 }
+    fun meshCacheKey(h:String) = "bed_mesh_${h.trim().lowercase(Locale.ROOT)}"
+    fun decodeJson(v:Any?): Any? = when(v) {
+        is JSONObject -> { val m=linkedMapOf<String,Any?>(); val it=v.keys(); while(it.hasNext()){val k=it.next();m[k]=decodeJson(v.opt(k))};m }
+        is org.json.JSONArray -> (0 until v.length()).map { decodeJson(v.opt(it)) }
+        else -> v
+    }
+    suspend fun loadMesh(h:String,p:Int): Pair<com.example.cfstag.BedMeshLogic.Result?,String> {
+        var bed:JSONObject?=null; var bedErr=""
+        try { val r=mrGet(h,p,"/printer/objects/query?bed_mesh"); bed=r.optJSONObject("result")?.optJSONObject("status")?.optJSONObject("bed_mesh") } catch(e:Exception){bedErr=e.message ?: "bed_mesh nicht lesbar"}
+        var config:JSONObject?=null; var configErr=""
+        try { val r=mrGet(h,p,"/printer/objects/query?configfile"); config=r.optJSONObject("result")?.optJSONObject("status")?.optJSONObject("configfile") ?: r.optJSONObject("result")?.optJSONObject("configfile") ?: r.optJSONObject("result") } catch(e:Exception){configErr=e.message ?: "configfile nicht lesbar"}
+        val cacheKey=meshCacheKey(h); val cachedString=prefs.getString(cacheKey,null)
+        val cached=try { cachedString?.let { com.example.cfstag.BedMeshLogic.matrix(org.json.JSONArray(it).let { a -> (0 until a.length()).map { i -> (0 until a.getJSONArray(i).length()).map { j -> a.getJSONArray(i).getDouble(j) } } }) } } catch(_:Exception){null}
+        val result=com.example.cfstag.BedMeshLogic.parse(decodeJson(bed),decodeJson(config),cached)
+        if(result!=null && result.source!="cache") {
+            val arr=org.json.JSONArray(); result.matrix.forEach { row -> val ja=org.json.JSONArray(); row.forEach { ja.put(it) }; arr.put(ja) }
+            prefs.edit().putString(cacheKey,arr.toString()).apply()
+        }
+        val statusKeys=bed?.keys()?.asSequence()?.toList()?.sorted()?.joinToString().orEmpty()
+        val configKeys=config?.keys()?.asSequence()?.toList()?.sorted()?.joinToString().orEmpty()
+        val dims=result?.matrix?.let { "${it.size}×${it[0].size}" } ?: "—"
+        return result to "Port $p · bed_mesh keys: ${statusKeys.ifBlank{"aucune"}} · configfile keys: ${configKeys.ifBlank{"aucune"}} · matrice: $dims${if(bedErr.isNotBlank())" · bed_mesh: $bedErr" else ""}${if(configErr.isNotBlank())" · configfile: $configErr" else ""}"
+    }
     fun hostValid(h: String): Boolean = h.isNotBlank() && h.length <= 253 && !h.contains('/') && !h.contains(' ') && (h.matches(Regex("[A-Za-z0-9.-]+")) || h.matches(Regex("[0-9A-Fa-f:]+")))
     fun currentPrint(): Boolean {
         val st = snap.values.optJSONObject("print_stats")?.optString("state", "")?.lowercase(Locale.ROOT) ?: ""
@@ -110,7 +149,7 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
             names.filter{it.startsWith("temperature_sensor ")||it.startsWith("temperature_fan ")||it.startsWith("heater_generic ")}.forEach{req(it,"temperature,target")}
             req("heater_bed","temperature,target");req("toolhead","position,homed_axes,extruder")
             req("print_stats","state,filename,print_duration,total_duration,info");req("virtual_sdcard","progress,is_active")
-            req("motion_report","live_extruder_velocity,live_position");req("gcode_move","gcode_position,extrude_factor,homing_origin")
+            req("motion_report","live_extruder_velocity,live_position");req("gcode_move","gcode_position,extrude_factor,homing_origin");req("bed_mesh","profile_name,mesh_min,mesh_max,probed_matrix,mesh_matrix,profiles")
             val statusJson=mrGet(h,p,"/printer/objects/query?${URLEncoder.encode(q.toString(),"UTF-8")}")
             val status=statusJson.optJSONObject("result")?.optJSONObject("status")?:JSONObject()
             val namesFromHeaters=status.optJSONObject("heaters")?.optJSONArray("available_heaters")
@@ -152,7 +191,7 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
         fun req(o:String,f:String){if(o in names)q.put(o,org.json.JSONArray(f.split(',')))}
         req("heaters","available_heaters"); names.filter{heaterCandidate(it)}.forEach{req(it,"temperature,target,power")}
         names.filter{it.startsWith("temperature_sensor ")||it.startsWith("temperature_fan ")||it.startsWith("heater_generic ")}.forEach{req(it,"temperature,target")}
-        req("heater_bed","temperature,target");req("toolhead","position,homed_axes,extruder");req("print_stats","state,filename,print_duration,total_duration,info");req("virtual_sdcard","progress,is_active");req("motion_report","live_extruder_velocity,live_position");req("gcode_move","gcode_position,extrude_factor,homing_origin")
+        req("heater_bed","temperature,target");req("toolhead","position,homed_axes,extruder");req("print_stats","state,filename,print_duration,total_duration,info");req("virtual_sdcard","progress,is_active");req("motion_report","live_extruder_velocity,live_position");req("gcode_move","gcode_position,extrude_factor,homing_origin");req("bed_mesh","profile_name,mesh_min,mesh_max,probed_matrix,mesh_matrix,profiles")
         val statusJson=mrGet(h,p,"/printer/objects/query?${URLEncoder.encode(q.toString(),"UTF-8")}");val status=statusJson.optJSONObject("result")?.optJSONObject("status")?:JSONObject()
         val hArr=status.optJSONObject("heaters")?.optJSONArray("available_heaters")
         val heaters=(0 until (hArr?.length()?:0)).mapNotNull{hArr?.optString(it)}.filter{it in names&&!it.startsWith("heater_bed")&&!it.startsWith("extruder_stepper")&&!it.startsWith("heater_fan ")&&!it.startsWith("verify_heater ")}.ifEmpty{names.filter{heaterCandidate(it)}}.distinct().sortedWith(heaterComparator())
@@ -185,7 +224,6 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
                 }
             }
         }
-        CfsFilamentsPanel(host = host, onWrite = onWriteFilament, nozzleData = nozzleDiagnostics, onColors = { slotColors = it })
         AdaptiveRows(
             first = { Panel("VERBINDUNG") {
                 Row(horizontalArrangement=Arrangement.spacedBy(7.dp), verticalAlignment=Alignment.CenterVertically) {
@@ -208,9 +246,56 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
                 InfoLine("Status",ps.optString("state","—").ifBlank{"—"}.uppercase(Locale.ROOT))
                 InfoLine("Datei",ps.optString("filename","—").ifBlank{"—"})
                 InfoLine("X / Y / Z", if(pos!=null&&pos.length()>=3) "%.1f / %.1f / %.1f mm".format(Locale.ROOT,pos.optDouble(0),pos.optDouble(1),pos.optDouble(2)) else "—")
-                LinearProgressIndicator(progress=progress,modifier=Modifier.fillMaxWidth(),color=tealBright,trackColor=navy)
+                LinearProgressIndicator(progress={ progress },modifier=Modifier.fillMaxWidth(),color=tealBright,trackColor=navy)
                 Text("Fortschritt ${(progress*100).toInt()} %",color=inkText) } }
         )
+        val meshObject = snap.values.optJSONObject("bed_mesh")
+        val meshData = if (preview) sampleMesh() else if(meshResultHost!=host.trim()) null else meshResult?.let { r -> MeshData(r.matrix.map { it.toList() }, r.profile, "", r.source) }
+        BedMeshPanel(meshData, connected=snap.connected, demo=preview, loading=meshBusy,
+            error=meshError, host=host, port=portNum(), canRefresh=snap.connected && !preview && !meshBusy,
+            diagnostics=meshDiagnostics, showDiagnostics=showMeshDiagnostics, onDiagnostics={showMeshDiagnostics=!showMeshDiagnostics},
+            onRefresh={
+                if (preview) { meshError="" } else if (!snap.connected || portNum()==null) { meshError="Moonraker nicht verbunden · ${host.ifBlank{"—"}}:${port.ifBlank{"—"}}" }
+                else {
+                    val h=host.trim(); val p=portNum()!!; val id=++meshRequestId; meshBusy=true; meshError=""
+                    scope.launch {
+                        val result=withContext(Dispatchers.IO) { runCatching { loadMesh(h,p) } }
+                        if(id==meshRequestId && h.equals(host.trim(),true)) {
+                            meshBusy=false
+                            result.onSuccess { (parsed,diag) -> meshDiagnostics=diag; if(parsed!=null) { meshResult=parsed; meshResultHost=h; meshError="" } else meshError="Kein gültiges Mesh; zuletzt gültige Daten bleiben erhalten." }
+                                .onFailure { meshError="Moonraker auf $h · ${it.message ?: "Anfrage fehlgeschlagen"} · zuletzt gültige Daten bleiben erhalten."; meshDiagnostics="Port $p · Abruf fehlgeschlagen: ${it.message}" }
+                        }
+                    }
+                }
+            }, onOpen={showMeshFull=true})
+        LaunchedEffect(snap.connected,host,port,preview) {
+            if(snap.connected && !preview) {
+                while(snap.connected && !preview) {
+                    val h=host.trim(); val p=portNum()
+                    if(p!=null) {
+                        val id=++meshRequestId; meshBusy=true
+                        val result=withContext(Dispatchers.IO){runCatching{loadMesh(h,p)}}
+                        if(id==meshRequestId && h.equals(host.trim(),true)) {
+                            meshBusy=false
+                            result.onSuccess { (parsed,diag) -> meshDiagnostics=diag; if(parsed!=null) { meshResult=parsed; meshResultHost=h } else if(meshResult==null) meshError="Kein Mesh lesbar · Cache intact" }
+                                .onFailure { meshDiagnostics="Port $p · Abruf fehlgeschlagen: ${it.message}"; if(meshResult==null) meshError="Mesh nicht lesbar · Cache intact" }
+                        }
+                    }
+                    delay(15_000)
+                }
+            }
+        }
+        if (showMeshFull) Dialog(onDismissRequest={showMeshFull=false}, properties=DialogProperties(usePlatformDefaultWidth=false)) {
+            Surface(Modifier.fillMaxWidth().padding(12.dp), color=panelColor, shape=RoundedCornerShape(18.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Text("Bettmesh · Detailansicht", color=tealBright, fontSize=20.sp, fontWeight=FontWeight.Bold)
+                    MeshVisualization(meshData, Modifier.fillMaxWidth().height(360.dp))
+                    Text("Ziehe horizontal zum Drehen. Höhen sind zur besseren Erkennbarkeit überhöht.", color=muted, style=MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick={showMeshFull=false}, modifier=Modifier.fillMaxWidth()){Text("Schließen")}
+                }
+            }
+        }
+        CfsFilamentsPanel(host = host, onWrite = onWriteFilament, nozzleData = nozzleDiagnostics, onColors = { slotColors = it })
         Panel("TEMPERATUREN / °C") {
             val pagerState = rememberPagerState(pageCount = { 4 })
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth()) { i ->
@@ -299,6 +384,79 @@ internal fun ControlRoomScreen(onWriteFilament: (String, String?, Int?) -> Unit 
         Text("LAN only · HTTP-Steuerung unverschlüsselt. Befehle werden nur nach manueller Aktion gesendet.",color=muted,style=MaterialTheme.typography.bodySmall)
     }
     if(confirm.isNotBlank()) AlertDialog(onDismissRequest={confirm=""},title={Text("Bestätigung")},text={Text(confirm)},confirmButton={TextButton(onClick={val action=confirm;confirm="";when{action.startsWith("Druckdatei") -> runTask{mrRequest(host,portNum()?:4408,"POST","/printer/print/start?filename=${URLEncoder.encode(selectedFile,"UTF-8")}",null);"Druckstart über Moonraker übergeben."};action.contains("abbrechen",true)->runTask{mrPost(host,portNum()?:4408,"/printer/print/cancel",JSONObject());"Druckabbruch angefordert."};action.startsWith("Motoren") -> runTask{mrScript(host,portNum()?:4408,"M18");"Motoren deaktiviert."};else->runTask{mrScript(host,portNum()?:4408,action.substringBefore(" ausführen?").let{when(it){"Home alle"->"G28";"Home XY"->"G28 X Y";else->"G28 Z"}});"Home angefordert."}}}){Text("Bestätigen")}},dismissButton={TextButton(onClick={confirm=""}){Text("Zurück")}})
+}
+
+private data class MeshData(val matrix: List<List<Double>>, val profile: String, val bounds: String = "", val source: String = "active")
+private fun sampleMesh() = MeshData(listOf(listOf(-.08,-.03,.02,.07),listOf(-.04,.02,.08,.12),listOf(.00,.06,.14,.18),listOf(.03,.10,.16,.21)), "DEMO · Beispieldaten", "")
+private fun parseBedMeshData(mesh: JSONObject?): MeshData? {
+    val result = BedMeshLogic.parse(mesh, null, null) ?: return null
+    return MeshData(result.matrix.map { it.toList() }, result.profile, "", result.source)
+}
+private fun toArray(rows: List<List<Double>>?): Array<DoubleArray>? = rows?.map { it.toDoubleArray() }?.toTypedArray()
+
+@Composable private fun BedMeshPanel(data: MeshData?, connected:Boolean, demo:Boolean, loading:Boolean, error:String, host:String, port:Int?, canRefresh:Boolean, diagnostics:String, showDiagnostics:Boolean, onDiagnostics:()->Unit, onRefresh:()->Unit, onOpen:()->Unit) {
+    var heatmap by remember { mutableStateOf(false) }
+    Panel("BETTMESH") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("Bettmesh",color=inkText,fontSize=19.sp,fontWeight=FontWeight.Bold); Text(if(demo) "DEMO · Beispieldaten · keine Druckerbefehle" else "Moonraker · ${host.ifBlank{"Host fehlt"}}:${port?.toString() ?: "Port?"}",color=muted,fontSize=11.sp) }
+            Button(onClick=onOpen,enabled=data!=null){Text("Groß anzeigen")}
+        }
+        InfoLine("Quelle", when(data?.source){"active"->"Aktive Matrix";"saved"->"Gespeichertes Profil";"cache"->"Zuletzt gelesen";else->if(demo)"Demo" else "Noch nicht gelesen"})
+        if(loading) Text("Mesh wird geladen …",color=tealBright)
+        if(error.isNotBlank()) Text("Fehler: $error",color=danger)
+        if(!connected && !demo && data==null) Text("Moonraker nicht verbunden · Host/Port ${host.ifBlank{"—"}}:${port?.toString() ?: "—"}. Verbinden oder Demo aktivieren.",color=muted)
+        else if(data==null && error.isBlank()) Text("Kein gültiges Mesh gelesen. Zuletzt gültige Matrix bleibt erhalten.",color=muted)
+        if(data!=null) {
+            val stats=remember(data){BedMeshLogic.analyze(data.matrix.map{it.toDoubleArray()}.toTypedArray())}
+            InfoLine("Profil",data.profile)
+            InfoLine("Min / Max / Bereich",stats?.let{"${"%.3f".format(Locale.ROOT,it[0])} / ${"%.3f".format(Locale.ROOT,it[1])} / ${"%.3f".format(Locale.ROOT,it[2])} mm"} ?: "Ungültige Werte")
+            if(data.bounds.isNotBlank()) InfoLine("Mesh-Grenzen",data.bounds)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) { FilterChip(selected=!heatmap,onClick={heatmap=false},label={Text("3D")}); FilterChip(selected=heatmap,onClick={heatmap=true},label={Text("2D-Wärmekarte")}); Spacer(Modifier.weight(1f)); OutlinedButton(onClick=onRefresh,enabled=canRefresh){Text(if(demo)"Demo" else "Aktualisieren")} }
+            MeshVisualization(data,Modifier.fillMaxWidth().height(230.dp),heatmap)
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) { Text("Niedrig",color=Color(0xFF3989C7),fontSize=11.sp); Canvas(Modifier.weight(1f).height(12.dp)){ for(i in 0..50){val t=i/50f;val c=when{t<.5f->androidx.compose.ui.graphics.lerp(Color(0xFF3989C7),Color(0xFF38C5A5),t*2);else->androidx.compose.ui.graphics.lerp(Color(0xFF38C5A5),Color(0xFFE87D64),(t-.5f)*2)};drawRect(c,Offset(size.width*t,0f),Size(size.width/50f+1,size.height))} }; Text("Hoch",color=Color(0xFFE87D64),fontSize=11.sp) }
+            Text("Ziehe horizontal zum Drehen · Z-Höhe überhöht dargestellt.",color=muted,fontSize=11.sp)
+        }
+        if (!demo && !loading) OutlinedButton(onClick=onRefresh,enabled=canRefresh,modifier=Modifier.fillMaxWidth()){Text("Aktualisieren")}
+        else if(demo) Text("Demo: Aktualisieren nicht nötig · Beispieldaten",color=muted,fontSize=11.sp)
+        if(!demo) { TextButton(onClick=onDiagnostics){Text(if(showDiagnostics)"Diagnose ausblenden" else "Diagnose anzeigen")}; if(showDiagnostics) Text(diagnostics,color=muted,fontSize=10.sp) }
+    }
+}
+
+@Composable private fun MeshVisualization(data:MeshData?, modifier:Modifier, heatmap:Boolean=false) {
+    var angle by remember { mutableFloatStateOf(-.45f) }
+    if(data==null) { Box(modifier.background(navy),contentAlignment=Alignment.Center){Text("Kein Mesh",color=muted)}; return }
+    val matrix=data.matrix; val stats=remember(data){BedMeshLogic.analyze(matrix.map{it.toDoubleArray()}.toTypedArray())} ?: return
+    Canvas(modifier.clip(RoundedCornerShape(10.dp)).background(navy).pointerInput(heatmap) { detectDragGestures { change, drag -> if(kotlin.math.abs(drag.x)>kotlin.math.abs(drag.y)) { angle += drag.x/180f; change.consume() } } }) {
+        val rows=matrix.size; val cols=matrix[0].size; val range=(stats[2]).coerceAtLeast(.000001)
+        fun color(v:Double):Color { val t=((v-stats[0])/range).toFloat().coerceIn(0f,1f); return if(t<.5f) androidx.compose.ui.graphics.lerp(Color(0xFF3989C7),Color(0xFF38C5A5),t*2) else androidx.compose.ui.graphics.lerp(Color(0xFF38C5A5),Color(0xFFE87D64),(t-.5f)*2) }
+        if(heatmap) {
+            val cw=size.width/cols; val ch=size.height/rows
+            for(r in 0 until rows) for(c in 0 until cols){val v=matrix[r][c];drawRect(color(v),Offset(c*cw,r*ch),Size(cw,ch)); drawContext.canvas.nativeCanvas.apply { val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{this.color=android.graphics.Color.WHITE;textSize=(ch*.22f).coerceAtLeast(10f);textAlign=android.graphics.Paint.Align.CENTER};drawText(String.format(Locale.ROOT,"%.2f",v),c*cw+cw/2,r*ch+ch/2+paint.textSize/3,paint) } }
+        } else {
+            val points=Array(rows){ arrayOfNulls<Offset>(cols) }; val cx=size.width/2; val baseY=size.height*.75f; val scaleX=size.width/(cols+rows).toFloat(); val scaleY=size.height*.52f/(rows+cols).toFloat(); val zScale=size.height*.55f/range.toFloat().coerceAtLeast(.01f)
+            for(r in 0 until rows) for(c in 0 until cols){val v=matrix[r][c]; val x=(c-r)*scaleX; val y=(c+r)*scaleY; val rot=angle; val projected=BedMeshLogic.project(x.toDouble(),y.toDouble(),(v-stats[0]).toDouble(),rot.toDouble(),zScale.toDouble()); points[r][c]=Offset(cx+projected[0].toFloat(),baseY+projected[1].toFloat())}
+            for (r in 0 until rows - 1) {
+                for (c in 0 until cols - 1) {
+                    val a = points[r][c]!!
+                    val b = points[r][c + 1]!!
+                    val d = points[r + 1][c]!!
+                    val e = points[r + 1][c + 1]!!
+                    val mean = (matrix[r][c] + matrix[r][c + 1] + matrix[r + 1][c] + matrix[r + 1][c + 1]) / 4
+                    val face = Path().apply {
+                        moveTo(a.x, a.y)
+                        lineTo(b.x, b.y)
+                        lineTo(e.x, e.y)
+                        lineTo(d.x, d.y)
+                        close()
+                    }
+                    drawPath(face, color(mean))
+                    drawLine(Color(0xAAFFFFFF), a, b, 1f)
+                    drawLine(Color(0xAAFFFFFF), a, d, 1f)
+                }
+            }
+            for(r in 0 until rows) for(c in 0 until cols) drawCircle(color(matrix[r][c]),3f,points[r][c]!!)
+        }
+    }
 }
 
 @Composable private fun AdaptiveRows(first:@Composable ()->Unit,second:@Composable ()->Unit){ BoxWithConstraints(Modifier.fillMaxWidth()){if(maxWidth>=700.dp) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){Box(Modifier.weight(1f)){first()};Box(Modifier.weight(1f)){second()}} else Column(verticalArrangement=Arrangement.spacedBy(10.dp)){first();second()}} }

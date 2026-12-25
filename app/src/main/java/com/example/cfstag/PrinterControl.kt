@@ -108,14 +108,16 @@ internal fun LegacyPrinterScreen() {
             OutlinedButton(onClick = { if (macro.isBlank()) state = state.copy(message="Bitte erst ein Makro auswählen.") else showConfirm="Makro '$macro' ausführen? Makros können Bewegungen/Heizung auslösen." }) { Text("Ausgewähltes Makro ausführen …") }
         }
         Text("Kamera", color=printerMint)
-        OutlinedTextField(camera, { camera=it.take(512) }, Modifier.fillMaxWidth(), label={ Text("Kamera-URL (MJPEG oder WebRTC-Webseite)") }, singleLine=true)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick={ val host=saveIp() ?: return@OutlinedButton; camera="http://${urlHost(host)}:8080/?action=stream"; prefs.edit().putString("camera",camera).apply() }) { Text("MJPEG") }
-            OutlinedButton(onClick={ val host=saveIp() ?: return@OutlinedButton; camera="http://${urlHost(host)}:8000/"; prefs.edit().putString("camera",camera).apply() }) { Text("WebRTC (URL)") }
-            OutlinedButton(onClick={ val uri=validCamera(camera); if(uri==null) state=state.copy(message="Ungültige Kamera-URL. Erlaubt: http(s):// im lokalen Netz.") else { prefs.edit().putString("camera",uri).apply(); state=state.copy(camera=uri) } }) { Text("Anzeigen") }
+        val cameraHost = ip.trim().ifBlank { prefs.getString("ip", "") ?: "" }
+        CameraPane(cameraHost, camera) { value ->
+            camera = value
+            if (value.isBlank()) prefs.edit().remove("camera").apply() else {
+                val uri=validCamera(value)
+                if (uri==null) state=state.copy(message="Ungültige Kamera-URL. Erlaubt: http(s):// im lokalen Netz.")
+                else { camera=uri; prefs.edit().putString("camera",uri).apply() }
+            }
         }
-        if (state.camera.isNotBlank()) AndroidView(modifier=Modifier.fillMaxWidth().height(260.dp), factory={ ctx -> WebView(ctx).apply { settings.javaScriptEnabled=true; settings.domStorageEnabled=true; webViewClient=WebViewClient(); layoutParams=ViewGroup.LayoutParams(-1,-1); loadUrl(state.camera) } }, update={ if(it.url != state.camera) it.loadUrl(state.camera) })
-        Text("LAN-Steuerung ist unverschlüsselt. WebRTC benötigt eine erreichbare WebRTC-Ansichtsseite; die Signalisierungs-URL allein ist keine Webseite. IP und Kamera-URL werden lokal gespeichert.", color=Color(0xFF9DB3BB), style=MaterialTheme.typography.bodySmall)
+        Text("Automatik: Creality WebRTC :8000, MJPEG und Moonraker-Webcams, danach Drucker-Webseite. Benutzerdefinierte Kamera-URL ist optional. LAN unverschlüsselt.", color=Color(0xFF9DB3BB), style=MaterialTheme.typography.bodySmall)
     }
     if (showConfirm.isNotBlank()) AlertDialog(onDismissRequest={showConfirm=""}, title={Text("Bestätigung")}, text={Text(showConfirm)}, confirmButton={ TextButton(onClick={ val action=showConfirm; showConfirm=""; val host=saveIp(); if(host!=null) report { when { action.startsWith("Druck") -> { ws.send("set","stop",1); "Stopp angefordert." }; action.startsWith("Achsen") -> { ws.send("set","autohome","X Y"); ws.send("set","autohome","Z"); "Home angefordert." }; else -> { val n=macro; require(n.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) { "Ungültiger Makroname." }; moonrakerRun(host,n) } } } }) { Text("Ausführen") } }, dismissButton={TextButton(onClick={showConfirm=""}) { Text("Abbrechen") } })
 }
