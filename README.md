@@ -1,17 +1,31 @@
 # CFS Tag
 
+### v19 — robustes Bettmesh (rein lesend)
+- Mesh-Zustand ist von den 1,8-s Statusabfragen getrennt; leere, ungültige oder fehlgeschlagene Antworten ersetzen keine zuletzt gültige Matrix.
+- Eigenständiger Abruf von `bed_mesh` und `/server/config`: aktive `probed_matrix` → `mesh_matrix` → Punkte des geladenen/gespeicherten Profils → `[bed_mesh ...]`-Konfiguration (`settings`/`config`, Listen oder mehrzeilige Punkte) → letzter gültiger Cache.
+- Cache je Host in SharedPreferences; Demo bleibt separat. Abruf beim Verbinden und danach alle 15 Sekunden sowie über „Aktualisieren“. Veraltete Antworten werden ignoriert. Es werden keine G-Code-Befehle gesendet.
+- Das Mesh-Panel zeigt Quelle und aufklappbare Diagnose mit Port, Antwortschlüsseln und Matrixabmessungen.
+- Parser und Prioritätslogik in plain Java mit JVM-Assertions.
+
+
 **CFS Tag** ist eine Android-App (Kotlin und Jetpack Compose) zum Lesen und Beschreiben kompatibler MIFARE-Classic-Tags für Creality-CFS-Filamente. Zusätzlich enthält sie einen LAN-Control-Room für Creality-K3-Drucker mit Moonraker/Klipper- und Creality-WebSocket-Anbindung.
 
 > Inoffizielles Community-Projekt. Keine offizielle Creality-App und nicht mit Creality verbunden. Druckerfunktionen sind nicht auf realer K3-Hardware bestätigt.
 
 ## Status und Version
 
-- Quellstand: **v14** (`versionName=14`, `versionCode=13`)
+- Quellstand: **v21** (`versionName=21`, `versionCode=20`)
 - Android: `minSdk 21`, `targetSdk 34`, `compileSdk 34`
-- Der Maintainer berichtet, dass v14 mit Gradle **9.6.0** erfolgreich gebaut wurde. Die Version ist nicht in Projektdateien festgeschrieben.
-- Die enthaltene GitHub-Actions-Datei verwendet dagegen Gradle **8.7** und Java 17.
-- Zwei Deprecation-Warnungen wurden für den v14-Build berichtet.
-- Es gibt keine Unit-/Instrumentierungstests im Android-Projekt. Unter `test/` liegen zwei einfache Java/JVM-Testprogramme, die als eigenständige Tests gedacht sind; Gradle konfiguriert dieses Verzeichnis nicht als Test-Source-Set.
+- Gradle-Wrapper ist auf **Gradle 9.6.0** festgelegt; seine Distribution wird per SHA-256 validiert.
+- GitHub Actions baut mit JDK 17 und Android SDK Platform 34 und veröffentlicht die Debug-APK als Workflow-Artefakt. Der Workflow läuft bei Push, Pull Request und manuellem Start.
+- Android Gradle Plugin: **8.6.1**; Kotlin: **2.0.20**.
+- v18 ergänzt den fehlenden Jetpack-Compose-`Path`-Import im Bettmesh-Renderer; das Zeichnen der 3D-Mesh-Flächen bleibt unverändert.
+- v17 macht „Bettmesh“ als Kartenabschnitt unmittelbar unter Druckstatus (oberhalb Temperaturen) sichtbar, einschließlich „Groß anzeigen“, Zuständen für Demo/Laden/kein Mesh/Moonraker-Fehler sowie Aktualisieren. 3D-Oberfläche lässt sich horizontal ziehen; 2D-Wärmekarte zeigt Punktwerte. Beide Modi enthalten Höhenfarbskala und Profil-/Bereichsinformationen.
+- v17 liest `bed_mesh` per Moonraker `/printer/objects/query?bed_mesh`; die Parser-Reihenfolge ist `probed_matrix`, `mesh_matrix`, geladenes Profil `points`, erstes gespeichertes Profil `points`. Beim manuellen Aktualisieren werden konfigurierter Moonraker-Port, 7125 und 4408 versucht. Demo verwendet gekennzeichnete Beispieldaten und sendet keine Befehle.
+- Mesh-Kalibrierung ist absichtlich nicht eingebaut: eine sichere Freigabe erfordert verlässliche Druck-/Bewegungsstatus- und Homing-Prüfungen; kein automatischer G-Code und kein `SAVE_CONFIG`.
+- v16 behebt Compilerfehler in der Bettmesh-Heatmap durch explizite Double-/Float-Typen; flache Messwerte werden sicher normalisiert, und leere, ungleich breite oder nicht endliche Mesh-Zeilen werden abgewiesen.
+- Die v15-Änderungen ergänzen eine rein lesende Bettmesh-Heatmap (falls Moonraker die Matrix meldet) und beheben die zwei Compose-Deprecations für Fortschrittsanzeige und Dropdown-Anker. Der Debug-Build wurde in der eingeschränkten Ausführungsumgebung nicht erstellt: `./gradlew :app:assembleDebug` endete mit `ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.` Die Installation von JDK/SDK war nicht möglich, da APT meldete: `E: List directory /var/lib/apt/lists/partial is missing. Acquire (30: Read-only file system)`.
+- Unter `test/` liegen eigenständige Java/JVM-Assertion-Tests. Das Android-Projekt konfiguriert `test/` nicht als Gradle-Test-Source-Set; Tests werden separat mit `javac`/`java -ea` ausgeführt.
 - Verhalten und Steuerbefehle an echter Creality-K3-Hardware sind nicht bestätigt; insbesondere die Temperaturwerte aus dem Creality-WebSocket auf Port 9999 sind unbestätigt.
 
 ## Inhalt
@@ -45,6 +59,7 @@
 
 - Verbindungseingabe für Host und Moonraker-Port; die Verbindung sucht nacheinander am angegebenen Port sowie an 7125, 4408 und 80. Bei fehlgeschlagener Moonraker-Verbindung wird Port 9999 als lesender Creality-WebSocket-Fallback versucht.
 - Druckstatus, Dateiname, Position X/Y/Z und Fortschritt; Heizbett- und erkannte Heater-/Düsentemperaturen.
+- Bettmesh-Heatmap und Min/Max/Abweichung aus dem aktuell gemeldeten Klipper-`bed_mesh`-`probed_matrix` (Fallback `mesh_matrix`); fehlende/ungültige Messwerte zeigen einen Hinweis. Nur lesend, keine Mesh-Kalibrierung/Änderung.
 - Bis zu vier Düsenkarten mit Temperaturdarstellung, farbiger Filamentdarstellung, Glow-Effekt und Extrusionsanimation. Eine tatsächliche Extrusionsbewegung wird aus aktiver Düse und positivem `live_extruder_velocity` abgeleitet.
 - Temperaturziel pro erkannter Düse, Pressure Advance für erkannte `extruder`-Objekte, Heizbettziel und globaler Flow (`M221`). Steuerfelder sind im Demo deaktiviert.
 - Bewegung in X/Y/Z mit 0,1 / 1 / 5 / 10 mm-Schritten, Homing und Motoren deaktivieren. Bewegungsbefehle werden gesperrt, wenn der gemeldete Druckstatus `printing` oder `paused` ist.
@@ -54,8 +69,17 @@
 - Ein Vorschau-/Demo-Schalter simuliert Temperatur, Filamentfarbe und Animation. Die App kennzeichnet die Vorschau als Demo und sendet dabei keine Druckerbefehle.
 - Verbindungsdiagnose mit Rohantworten (Moonraker `objects/list` und Status), Netzwerkfehlern und Heizobjekten; Diagnose kann in die Zwischenablage kopiert werden. Die CFS-Rohantwort und Düsendaten können ebenfalls kopiert werden.
 - Zusatzbereich: Creality-WebSocket-Befehle für Pause/Fortsetzen, Stopp und Homing; Düsen-/Heizbettziel, Lüfter-PWM, Geschwindigkeit und Licht. Moonraker-Makros können geladen und nach Bestätigung ausgeführt werden.
-- Kamera-URL im eingebetteten WebView; Schaltflächen füllen die Pfade `:8080/?action=stream` (MJPEG) bzw. `:8000/` (WebRTC-Ansichtsseite) vor.
+- Kamera: direkte Creality-WebRTC-Signalisierung (`POST /call/webrtc_local`) mit nativer HTTP-Brücke und WebView-Video, ICE gathering (8 s Grenzwert), H.264-Präferenz sowie Creality-Antwort-SDP-Payload-Fix (go2rtc format=creality); mDNS-Kandidaten werden durch die ermittelte Telefon-LAN-IP ersetzt oder entfernt. Diagnose zeigt Signalisierungs- und Probe-HTTP-Codes, ist kopierbar; Benutzer-URL wird ohne WebView-Neustart gespeichert und neu getestet. WebView aktiviert HTTP-Mixed-Content für den reinen LAN-Kamerastream. Automatische Alternativen über MJPEG, Moonraker-Webcams und die Drucker-Webseite. Optionaler benutzerdefinierter Kamera-URL-Wert. Diagnose und erneuter Verbindungsversuch.
+- Aktuelle App-Version: versionCode 20, versionName 21.
 - Bei einem unbehandelten App-Absturz wird ein Stacktrace lokal gespeichert und beim nächsten Start angezeigt; er kann kopiert oder gelöscht werden.
+
+## Recherche: K2 Companion (Stand 25.12.2026)
+
+Geprüfte Primärquelle: [Google-Play-Eintrag von K2 Companion](https://play.google.com/store/apps/details?id=uk.co.harktech.k2_companion&hl=de). Er nennt Monitoring mit Live-Kamera, Temperatur/Status/Fortschritt, Pause/Fortsetzen/Stopp, Achsen, Licht, CFS-Farbmapping, Druckvorschub/Geschwindigkeit/Beschleunigung, Bettmesh und AI-Fehlererkennung, Objektabbruch, Konfigurationseditor mit Backups, G-Code/Klipper-Konsole, Push-Mitteilungen, Fernzugriff/Relay und Druckdateien-Upload/-Start. Der Eintrag nennt K2, K2 Pro und K2 Plus sowie lokalen Betrieb ohne Creality-Konto. Die ergänzenden „Was ist neu“-Abschnitte erwähnen zuverlässigeres Verbindungsverhalten und Kamera-/Benachrichtigungs-Korrekturen.
+
+Die angegebene Reddit-Diskussion unter `r/Creality_k2` ließ sich nicht abrufen (direkter Abruf fehlgeschlagen; old.reddit.com lieferte nur eine Login-Seite). Die Suche fand stattdessen einen anderen Launch-Beitrag unter `r/Creality`, der Beta-Kompatibilität für K2 und K2 Plus nennt; nicht als Inhalt des angegebenen Reddit-Posts behandelt. Die dort gelieferte Suchvorschau verlinkte zudem eine Hersteller-Webseite mit K2/K2 Pro/K2 Plus-Unterstützung und beschrieb die App als offline-accountfreie Fernsteuerung; diese sekundären/Entwicklerquellen ergänzen, aber ersetzen nicht den Store-Eintrag. Der Google-Play-Eintrag war lesbar; daher ist diese Funktionsliste daraus und nicht aus einer nicht verfügbaren Reddit-Seite abgeleitet.
+
+**Funktionsumfang bis einschließlich v15:** Bereits vorhanden waren lokales Status-/Temperaturdashboard, Kamera-WebView, Druckdateien/-start/-pause/-fortsetzen/-abbruch, manuelle Bewegung, Creality-Steuerung für Geschwindigkeit/Licht/Lüfter, CFS-Slots, Diagnose und Moonraker-Makros. In v15 ergänzt wurde die rein lesende Bettmesh-Heatmap. Nicht ergänzt: AI-Fehlerkennung, Benachrichtigungen, Relay/Fernzugriff, Datei-Upload, Objektabbruch, Konfigurationseditor/Backups und freie G-Code-Konsole: dafür gibt es im bestehenden Projekt keinen verifizierten, sicheren Pfad oder die nötige Infrastruktur; nicht dokumentierte Befehle/Endpunkte werden nicht geraten. Kein K2-Companion-Code, Name, Logo oder Artwork wurde übernommen.
 
 ## Voraussetzungen
 
@@ -69,7 +93,7 @@
 
 ### Android Studio
 
-1. Entpacke das Quellarchiv und öffne den Ordner `CFS-Tag-v14-source` in Android Studio.
+1. Klone das Repository oder entpacke das Paket und öffne den Ordner `CFS-Tag` in Android Studio.
 2. Stelle JDK 17 und Android SDK Platform 34 bereit und synchronisiere das Gradle-Projekt.
 3. Erzeuge den Debug-Build über **Build > Make Project** oder das Gradle-Panel (`app > Tasks > build > assembleDebug`).
 4. Das erwartete APK liegt unter:
@@ -81,10 +105,10 @@
 Im Projektstamm:
 
 ```bash
-gradle assembleDebug
+./gradlew :app:assembleDebug
 ```
 
-Dieses Archiv enthält **keinen Gradle-Wrapper** (`gradlew`, `gradlew.bat` oder `gradle/wrapper/`). Der Befehl setzt daher eine lokal installierte Gradle-Version voraus. JDK 17 und Android SDK Platform 34 müssen verfügbar sein. v14 wurde laut Maintainer mit Gradle 9.6.0 gebaut; die enthaltene CI-Workflowdatei verwendet Gradle 8.7. Im Projekt ist keine Wrapper-Version festgelegt.
+Der mitgelieferte Wrapper (`gradlew`, `gradlew.bat` und `gradle/wrapper/`) verwendet Gradle **9.6.0**. Die offizielle Wrapper-JAR ist mit dem veröffentlichten Gradle-SHA-256 abgeglichen; die Wrapper-Distribution besitzt ebenfalls eine festgelegte SHA-256-Prüfsumme. Benötigt werden JDK 17 sowie Android SDK Platform 34 und Build Tools 34.0.0. CI verwendet denselben Wrapper-Befehl.
 
 ### Installieren
 
@@ -135,7 +159,7 @@ Die Implementierung verwendet folgende Schnittstellen und Pfade:
 | Moonraker HTTP, Standardport 7125; außerdem 4408 und 80 | Druckerobjekte, Status, Heizungen, G-Code-Skripte, Dateien, Drucksteuerung und teilweise Filamentslots |
 | Creality WebSocket `ws://<host>:9999/` | RFC 6455-Verbindung ohne TLS; im Control-Room-Fallback lesend, im Zusatzbereich auch Steuerbefehle |
 | HTTP `:8080/?action=stream` | Vorausgefüllte MJPEG-Kamera-URL |
-| HTTP `:8000/` | Vorausgefüllte URL für eine WebRTC-Ansichtsseite; die URL allein stellt keine WebRTC-Signalisierung oder Kameraansicht bereit |
+| HTTP `:8000/call/webrtc_local` | Creality-WebRTC-Signalisierung; Anfrage und Antwort verwenden base64-kodierte SDP-JSON-Nachrichten. |
 
 Moonraker verwendet im Code unter anderem:
 
@@ -159,12 +183,12 @@ Die Anwendung bildet das in `TagLogic.java` implementierte Format ab:
 - Die Restmenge wird separat als ASCII-Text `REM` plus fünf Ziffern in Block 60 (Sektor 15) abgelegt und dort mit dem Default-Schlüssel angesprochen.
 - Im Quellcode sind Schlüsselmaterial bzw. Schlüsselableitungsdaten **fest eingebettet**. Die Literalwerte werden hier absichtlich nicht wiedergegeben. AES hier macht die Schlüssel nicht geheim, wenn der Quellcode öffentlich ist; dies ist keine moderne, sichere Schlüsselverwaltung.
 
-Das Format und die Schlüsselableitung stammen laut Kommentar in der Implementierung aus einer upstream-Referenz (`DnG-Crafts/K2-RFID`). Bitte vor Weiterveröffentlichung die Herkunft, Lizenz und Kompatibilität dieses Codes prüfen.
+Das Format und die Schlüsselableitung stammen laut Kommentar in der Implementierung aus einer upstream-Referenz (`DnG-Crafts/K2-RFID`). Die unveränderte Quellcode-Datei `TagLogic.java` enthält den Upstream-Hinweis, aber keinen konkreten Lizenzvermerk. Bitte Herkunft, Rechte und Lizenzkompatibilität dieses Codes vor Weiterveröffentlichung prüfen.
 
 ## Projektstruktur
 
 ```text
-CFS-Tag-v14-source/
+CFS-Tag/
 ├── app/
 │   ├── build.gradle.kts
 │   └── src/main/
@@ -177,11 +201,17 @@ CFS-Tag-v14-source/
 │           ├── PrinterProtocol.java  # Creality-JSON-Nachrichten
 │           ├── PrinterWs.java        # WebSocket-Client
 │           └── TagLogic.java         # Nutzdaten, Schlüsselableitung und AES
-├── .github/workflows/build-apk.yml   # Debug-APK-Build in GitHub Actions
+├── .github/workflows/build-apk.yml   # Gradle 9.6.0 / JDK 17 CI, Debug-APK-Artefakt
+├── gradle/wrapper/                  # Wrapper-JAR und Gradle-9.6.0-Konfiguration
+├── gradlew                          # Unix-Wrapper (ausführbar)
+├── gradlew.bat                      # Windows-Wrapper
+├── .gitignore                       # Android/Gradle/IDE- und Signierartefakte
+├── LICENSE                          # MIT, Copyright 2026 CFS-Tag contributors
 ├── test/                             # JVM-Testprogramme, nicht Gradle-Test-Source-Set
 ├── build.gradle.kts
 ├── gradle.properties
-└── settings.gradle.kts
+├── settings.gradle.kts
+└── README.md
 ```
 
 ## Berechtigungen und Datenschutz
@@ -193,7 +223,7 @@ Das Manifest deklariert:
 - NFC-Hardware als optional (`required="false"`); die App kann daher auch auf einem Gerät ohne NFC installiert werden, aber nicht NFC-Tags lesen/beschreiben.
 - `android:usesCleartextTraffic="true"`, damit unverschlüsseltes HTTP im lokalen Netzwerk zugelassen wird.
 
-Die IP-Adresse, der Moonraker-Port und die Kamera-URL werden in lokalen Android-SharedPreferences gespeichert. Ein Crash-Stacktrace wird in einer App-Datei gespeichert, bis er kopiert oder geschlossen/gelöscht wird. Der Code sendet diese Informationen nicht an einen App-eigenen Server; Druckeranfragen gehen an den eingegebenen Host. Diagnosedaten können Drucker-/Netzwerkinformationen enthalten: vor dem Teilen prüfen und private IPs, Hostnamen oder Statusinhalte entfernen.
+Die IP-Adresse und die Kamera-URL werden in lokalen Android-SharedPreferences gespeichert. Die Kamera-URL ist optional; ein früher gespeicherter Default verhindert den Automatikmodus nicht. Ein Crash-Stacktrace wird in einer App-Datei gespeichert, bis er kopiert oder geschlossen/gelöscht wird. Der Code sendet diese Informationen nicht an einen App-eigenen Server; Druckeranfragen gehen an den eingegebenen Host. Diagnosedaten können Drucker-/Netzwerkinformationen enthalten: vor dem Teilen prüfen und private IPs, Hostnamen oder Statusinhalte entfernen.
 
 Verwende ausschließlich ein vertrauenswürdiges lokales Netzwerk. Moonraker-HTTP und der Creality-WebSocket sind in der App nicht durch TLS abgesichert. Die Druckersteuerung sollte nicht direkt aus dem Internet erreichbar gemacht werden.
 
@@ -207,9 +237,9 @@ Verwende ausschließlich ein vertrauenswürdiges lokales Netzwerk. Moonraker-HTT
 - **Katalog und Farben:** Materialauswahl und Farbnamen sind fest im Quellcode hinterlegt und nicht aus Creality-Cloud oder einer aktualisierbaren Datenbank synchronisiert. Das Farbnamen-Mapping ist nur eine Näherung.
 - **Restmenge und Länge:** Gramm und Tag-Länge sind unabhängige Eingaben. Die App leitet beim Schreiben die Länge nicht automatisch aus Gramm oder CFS-Restlänge ab.
 - **Netzwerk:** Verbindungen nutzen Klartext-HTTP/WebSocket ohne Authentifizierung in der App. Nur lokale Drucker verwenden. DNS-/Hostauflösung, Firewall oder Drucker-Firmware können Versuche verhindern.
-- **Projektpflege/Veröffentlichung:** Im Quellarchiv fehlen `LICENSE`, `.gitignore`, `local.properties` und Gradle-Wrapper. Vor einem GitHub-Release sollte eine Lizenz bewusst gewählt, Build-Artefakte/IDE-Dateien ausgeschlossen und ein reproduzierbarer Wrapper ergänzt werden.
+- **GitHub-Paket:** Dieses Paket enthält MIT-Lizenz, Android/Gradle-`.gitignore`, Gradle-9.6.0-Wrapper und GitHub-Actions-Build. Der Wrapper ist nicht von `.gitignore` ausgeschlossen. Die alten `README-v*.txt`-Versionsdateien wurden nach Prüfung auf Referenzen entfernt; die aktuelle deutsche Dokumentation liegt hier.
 - **Tests:** Die beiden Java-Testprogramme liegen unter `test/` außerhalb der Android-Standard-Testpfade. Sie werden nicht automatisch mit `gradle test` als Android-Projekttests ausgeführt. Keine Unit-/Instrumentierungstest-Suite ist konfiguriert.
-- Der Quellstand enthält eine CI-Datei mit Gradle 8.7, während der erfolgreiche v14-Build laut Maintainer Gradle 9.6.0 verwendet. Das ist eine Build-Konfigurationsabweichung, keine im Archiv festgeschriebene Wrapper-Vorgabe.
+
 
 ## Fehlerbehebung
 
@@ -224,8 +254,8 @@ Verwende ausschließlich ein vertrauenswürdiges lokales Netzwerk. Moonraker-HTT
 | Druckerstatus fehlt | Im Drucker-Tab **Verbindungsdiagnose anzeigen** öffnen. Rohantwort, gefundene Heater und HTTP-Fehler prüfen. Die K3-Felder können firmwareabhängig sein. |
 | CFS-Slots fehlen | Es werden nur erkannte `boxsInfo`-/Moonraker-Objektstrukturen dargestellt. Rohantwort kopieren und auf nicht unterstützte Antwortschemata prüfen. |
 | Temperaturen von Düsen fehlen | Moonraker-Heizobjekte überprüfen. Die :9999-Fallback-Antwort ist best-effort und nur lesend; unterstützte Felder sind nicht hardwarebestätigt. |
-| Kamera bleibt leer | Kamera-URL und lokale Erreichbarkeit prüfen. `:8000/` muss eine abrufbare Ansichts-Webseite sein; ein WebRTC-Signalisierungsendpunkt allein genügt nicht. |
-| Debug-APK lässt sich nicht bauen | JDK 17, Android SDK Platform 34 und lokal installiertes Gradle prüfen. Das Archiv enthält keinen `gradlew`-Wrapper. |
+| Kamera bleibt leer | „Kamera erneut versuchen“ und „Kamera-Diagnose“ verwenden. Automatik probiert Creality WebRTC, MJPEG sowie Moonraker-Webcams und zuletzt die Druckerseite; WebRTC-Kompatibilität und Kamera-Endpunkte variieren nach Firmware. |
+| Debug-APK lässt sich nicht bauen | JDK 17, Android SDK Platform 34 und Build Tools 34.0.0 prüfen; danach `./gradlew :app:assembleDebug` ausführen. |
 
 ## Mitwirken
 
@@ -241,7 +271,7 @@ Repository-URL: **[Platzhalter – Repository-URL hier eintragen]**
 
 ## Lizenz
 
-Für dieses Projekt wurde im Quellarchiv noch **keine Lizenz gewählt** (keine `LICENSE`-Datei vorhanden). Bis zur Klärung sollten Dritte nicht davon ausgehen, dass sie den Code beliebig nutzen, verändern oder weiterverbreiten dürfen. Die Herkunft und Lizenz der übernommenen bzw. referenzierten CFS-/Creality-Materialdaten und Protokollteile sind ebenfalls vor Veröffentlichung zu prüfen.
+Dieses Repository steht unter der MIT-Lizenz; siehe [`LICENSE`](LICENSE). Der MIT-Lizenztext gilt nur für Projektmaterial, für das die Projektbeitragenden die Rechte besitzen. `TagLogic.java` kommentiert eine Übereinstimmung mit dem upstream-Projekt `DnG-Crafts/K2-RFID`, enthält aber keinen Lizenzvermerk. Die Herkunft, Rechte und Lizenzkompatibilität dieser Logik sowie von Creality-bezogenen Daten/Protokollannahmen wurden nicht unabhängig verifiziert; vor Weiterveröffentlichung bitte prüfen. Vorhandene Drittanbieterhinweise sind zu erhalten.
 
 ## Haftungsausschluss
 
